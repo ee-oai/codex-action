@@ -1,0 +1,63 @@
+name: Codex isolated worker (prototype)
+description: Run Codex against a private snapshot on a GitHub-hosted Ubuntu runner.
+inputs:
+  prompt:
+    description: Inline prompt. Supply either prompt or prompt-file.
+  prompt-file:
+    description: Path to a tracked prompt file in the snapshot.
+  openai-api-key:
+    description: OpenAI API key. Mutually exclusive with GitHub OIDC.
+  responses-api-endpoint:
+    description: Unsupported. Omit this input to use the fixed OpenAI endpoint.
+  github-oidc:
+    description: Use the job's OIDC identity to authenticate to OpenAI.
+    default: "false"
+  oidc-audience:
+    description: Audience configured on the OpenAI workload identity provider.
+    default: https://api.openai.com
+  identity-provider-id:
+    description: OpenAI workload identity provider.
+  service-account-id:
+    description: OpenAI service account selected by the mapping.
+  model:
+    description: Only model the runner permits. Defaults to gpt-5.4.
+  permission-profile:
+    description: "Use :read-only or :workspace. Edits stay in the worker."
+    default: ":read-only"
+  allow-users:
+    description: Additional actors allowed by the repository write-access check.
+outputs:
+  final-message:
+    description: Untrusted final message.
+    value: ${{ steps.worker.outputs.final-message }}
+  patch-file:
+    description: Path to an untrusted patch in runner temp, if edits were returned.
+    value: ${{ steps.worker.outputs.patch-file }}
+runs:
+  using: composite
+  steps:
+    - name: Authorize actor
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+        ALLOW_USERS: ${{ inputs.allow-users }}
+      run: |
+        cd "$GITHUB_ACTION_PATH"
+        exec env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_RUNTIME_TOKEN -u NODE_OPTIONS \
+          node ../dist/main.js check-write-access --allow-bots false --allow-bot-users "" --allow-users "$ALLOW_USERS"
+    - name: Run isolated Codex worker
+      id: worker
+      shell: bash
+      env:
+        HOST_ENVIRONMENT: ${{ runner.environment }}
+        ENDPOINT_OVERRIDE: ${{ inputs.responses-api-endpoint }}
+        PROMPT: ${{ inputs.prompt }}
+        PROMPT_FILE: ${{ inputs.prompt-file }}
+        MODEL: ${{ inputs.model }}
+        PROFILE: ${{ inputs.permission-profile }}
+        PROXY_KEY: ${{ inputs.openai-api-key }}
+        GITHUB_OIDC: ${{ inputs.github-oidc }}
+        OIDC_AUDIENCE: ${{ inputs.oidc-audience }}
+        PROVIDER_ID: ${{ inputs.identity-provider-id }}
+        ACCOUNT_ID: ${{ inputs.service-account-id }}
+      run: exec /usr/bin/python3 -IB "$GITHUB_ACTION_PATH/runner.py"
