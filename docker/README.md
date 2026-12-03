@@ -77,6 +77,10 @@ at a time, with limits of 16 KiB of request headers, 512 KiB of JSON and
 4,096 output tokens per request. It requests `store: false`. These limits
 can interrupt long sessions. They do not enforce a dollar ceiling.
 
+The gateway logs connection attempts, local rejections, forwarding and the
+runner proxy's HTTP status. That status alone cannot confirm a completed
+model response. The gateway never logs headers, bodies or error text.
+
 Linux `prlimit` caps the gateway's address space at 256 MiB and the proxy's
 at 1 GiB. The proxy cannot create more threads when its real user ID has
 1,024 tasks. Other runner processes under that user count toward the limit.

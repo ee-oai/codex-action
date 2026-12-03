@@ -94,7 +94,10 @@ class Upstream(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.calls.append((self.path, self.headers, body))
-        self.send_response(200)
+        if self.server.status is None:
+            self.wfile.write(b"::error::private invalid status line\r\n")
+            return
+        self.send_response(self.server.status, "::error::private reason")
         self.send_header("X-Internal", "private")
         self.end_headers()
         self.wfile.write(b"first\n")
@@ -110,7 +113,9 @@ class SocketTests(unittest.TestCase):
     def setUp(self):
         tmp = self.enterContext(tempfile.TemporaryDirectory())
         self.path = str(Path(tmp) / "socket")
+        self.log = Path(tmp) / "gateway.log"
         self.server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Upstream))
+        self.server.status = 200
         self.server.calls = []
         self.server.release = threading.Event()
         self.server.release.set()
@@ -130,6 +135,7 @@ class SocketTests(unittest.TestCase):
                 ],
                 pass_fds=(listener.fileno(),),
                 env={},
+                stdout=self.enterContext(self.log.open("wb")),
                 stderr=subprocess.DEVNULL,
             )
         self.addCleanup(self.proc.wait, timeout=3)
@@ -172,6 +178,41 @@ class SocketTests(unittest.TestCase):
         self.assertIs(body["stream"], True)
         self.assertEqual(body["max_output_tokens"], gateway.MAX_OUTPUT_TOKENS)
 
+    def test_logs_distinguish_local_and_proxy_errors_without_content(self):
+        self.server.status = 403
+        self.assertEqual(self.send(request(b'{"::error::private": true}')).status, 403)
+        payload = json.dumps(BASE | {"instructions": "::error::private prompt"}).encode()
+        reply = self.send(request(payload, b"Authorization: Bearer private\r\n"))
+        self.assertEqual(reply.status, 403)
+        self.assertEqual(reply.read(), b"first\nlast\n")
+        self.assertEqual(len(self.server.calls), 1)
+        self.assertEqual(
+            self.log.read_text().splitlines(),
+            [
+                "Gateway ready.",
+                "Gateway received connection 1.",
+                "Gateway rejected request locally.",
+                "Gateway received connection 2.",
+                "Gateway forwarded request to runner proxy.",
+                "Runner proxy returned HTTP 403.",
+            ],
+        )
+
+    def test_transport_failure_omits_exception_text(self):
+        self.server.status = None
+        with self.assertRaises(http.client.RemoteDisconnected):
+            self.send(request(json.dumps(BASE).encode()))
+        self.assertEqual(self.proc.wait(timeout=3), 1)
+        self.assertEqual(
+            self.log.read_text().splitlines(),
+            [
+                "Gateway ready.",
+                "Gateway received connection 1.",
+                "Gateway forwarded request to runner proxy.",
+                "Gateway stopped after a transport error.",
+            ],
+        )
+
     def test_budget_includes_rejected_attempts(self):
         self.assertEqual(
             self.send(request(json.dumps(BASE | {"tools": [{"type": "web_search"}]}).encode())).status, 403
@@ -187,6 +228,7 @@ class SocketTests(unittest.TestCase):
         for _ in range(gateway.MAX_REQUESTS - 2):
             self.assertEqual(self.send(request(json.dumps(BASE).encode())).read(), b"first\nlast\n")
         self.assertEqual(self.proc.wait(timeout=3), 0)
+        self.assertTrue(self.log.read_text().endswith("Gateway connection limit reached.\n"))
         with self.assertRaises(OSError):
             self.send(request(json.dumps(BASE).encode()))
         self.assertEqual(len(self.server.calls), gateway.MAX_REQUESTS - 2)

@@ -233,7 +233,7 @@ def proxy(root, credential, args, model):
                 cwd=root,
                 env=CLEAN,
                 stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
+                stdout=None,  # Inherit the job log for fixed gateway diagnostics only.
                 stderr=subprocess.DEVNULL,
             )
         try:

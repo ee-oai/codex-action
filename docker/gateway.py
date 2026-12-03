@@ -141,7 +141,9 @@ def forward(client, port, body):
     upstream = http.client.HTTPConnection("127.0.0.1", port, timeout=120)
     try:
         upstream.request("POST", "/v1/responses", body, {"Content-Type": "application/json"})
+        print("Gateway forwarded request to runner proxy.", flush=True)
         response = upstream.getresponse()
+        print(f"Runner proxy returned HTTP {response.status:d}.", flush=True)
         mime = "text/event-stream" if response.status == 200 else "application/json"
         client.sendall(
             f"HTTP/1.1 {response.status} Response\r\nContent-Type: {mime}\r\nConnection: close\r\n\r\n".encode()
@@ -153,22 +155,31 @@ def forward(client, port, body):
 
 
 def serve(listener, port, model):
+    # Stdout reaches the Actions log. Only emit fixed text and integers.
+    print("Gateway ready.", flush=True)
     # One request at a time, including the full streamed response. Charge
     # invalid attempts too. Never retry a POST or overlap abandoned requests.
-    for _ in range(MAX_REQUESTS):
+    for attempt in range(1, MAX_REQUESTS + 1):
         client, _ = listener.accept()
         with client, client.makefile("rb") as src:
+            print(f"Gateway received connection {attempt}.", flush=True)
             client.settimeout(30)
             try:
                 body = read_request(src, model)
             except (ValueError, TypeError, KeyError, RecursionError, OSError):
+                print("Gateway rejected request locally.", flush=True)
                 client.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                 continue
             # On transport failure exit and close the listener. The upstream
             # may still be processing a request whose client disconnected.
             forward(client, port, body)
+    print("Gateway connection limit reached.", flush=True)
 
 
 if __name__ == "__main__":
     with socket.socket(fileno=int(sys.argv[1])) as listener:
-        serve(listener, int(sys.argv[2]), sys.argv[3])
+        try:
+            serve(listener, int(sys.argv[2]), sys.argv[3])
+        except (OSError, http.client.HTTPException):
+            print("Gateway stopped after a transport error.", flush=True)
+            sys.exit(1)
